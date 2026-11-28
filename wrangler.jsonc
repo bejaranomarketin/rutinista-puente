@@ -1,0 +1,21 @@
+// Configuración del puente de Rutinista para Cloudflare Workers.
+{
+	"$schema": "node_modules/wrangler/config-schema.json",
+	"name": "rutinista-puente",
+	"main": "worker.js",
+	"compatibility_date": "2026-09-01",
+	"workers_dev": true,
+	"observability": {
+		"enabled": true
+	},
+	// Catálogo compartido y contadores diarios. Al desplegar con el botón, Cloudflare crea el espacio y pone su id.
+	"kv_namespaces": [
+		{
+			"binding": "KV",
+			"id": "afadd3f17b8c407cba285b5540cacb2f"
+		}
+	],
+	"secrets": {
+		"required": ["ANTHROPIC_API_KEY"]
+	}
+}

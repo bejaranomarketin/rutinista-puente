@@ -1,0 +1,2 @@
+# Tu clave de la API de Claude (empieza por sk-ant-). Créala en https://platform.claude.com/settings/keys
+ANTHROPIC_API_KEY=

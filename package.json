@@ -1,0 +1,26 @@
+{
+	"name": "rutinista-puente",
+	"version": "1.0.0",
+	"private": true,
+	"description": "Puente entre la app Rutinista y Claude: guarda la clave en secreto, limita el uso y guarda el catálogo compartido.",
+	"scripts": {
+		"deploy": "wrangler deploy",
+		"dev": "wrangler dev"
+	},
+	"cloudflare": {
+		"label": "Rutinista · puente con Claude",
+		"products": ["Workers", "KV"],
+		"categories": ["starter"],
+		"bindings": {
+			"ANTHROPIC_API_KEY": {
+				"description": "Tu clave de la API de Claude. Créala en platform.claude.com → Settings → API keys, cópiala y pégala aquí. Empieza por sk-ant-. No la compartas con nadie."
+			},
+			"KV": {
+				"description": "Guarda el catálogo compartido y los límites diarios. Déjalo como está."
+			}
+		}
+	},
+	"devDependencies": {
+		"wrangler": "4.136.1"
+	}
+}
