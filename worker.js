@@ -4,18 +4,21 @@
 // (binding «KV») para el catálogo compartido y los límites diarios. Después, en Settings → Variables and Secrets:
 //   ANTHROPIC_API_KEY  (secreto)  tu clave de la API de Claude. Nunca va en el código ni en el repositorio.
 // Opcionales (Settings → Variables and Secrets): ORIGEN (webs que pueden usarlo, separadas por comas),
-//   LIMITE_DIA (análisis por persona y día, 20), LIMITE_TOTAL (análisis al día entre todos, 150),
+//   LIMITE_DIA (análisis por persona y día, 20), LIMITE_BUSQUEDAS (búsquedas de ingredientes por persona y día, 15),
+//   LIMITE_TOTAL (llamadas a Claude al día entre todos, 150),
 //   MODELO (claude-sonnet-5-5), WORKSPACE_ID (solo si la clave no es de un espacio de trabajo).
 //
 // El puente no deja usar Claude para cualquier cosa: las instrucciones están aquí dentro y la app solo manda fotos o un nombre de producto.
 
 const MODELO = 'claude-sonnet-5-5';
+const VERSION = 2;
+const BUSQUEDA = { type: 'web_search_20250305', name: 'web_search', max_uses: 3, user_location: { type: 'approximate', country: 'ES', timezone: 'Europe/Madrid' } };
 const ORIGEN = 'https://bejaranomarketin.github.io';
 const ACT = ['retinoide', 'aha', 'bha', 'pha', 'vitc', 'niacinamida', 'ha', 'ceramidas', 'peptidos', 'azelaico', 'txa', 'arbutina', 'cica', 'pantenol', 'urea', 'zinc', 'peroxido', 'bakuchiol', 'caracol', 'pdrn', 'escualano', 'cafeina', 'espiculas', 'fisico'];
 const CATS = ['limpiador', 'desmaquillante', 'tonico', 'serum', 'tratamiento', 'retinoide', 'exfoliante', 'crema', 'protector', 'contorno', 'aparato', 'espiculas', 'otro'];
 
 const FORMATO = `Devuelve SOLO un objeto JSON con esta forma exacta:
-{"found": true, "needsIngredients": false, "brand": "", "name": "", "category": "", "actives": [], "flags": {"perfume": false, "alcohol": false, "aceites": false}, "strength": 1, "spf": 0, "que_es": "", "para_que": "", "bueno": [], "malo": [], "confidence": 0.0}
+{"found": true, "needsIngredients": false, "brand": "", "name": "", "category": "", "actives": [], "flags": {"perfume": false, "alcohol": false, "aceites": false}, "strength": 1, "spf": 0, "que_es": "", "para_que": "", "bueno": [], "malo": [], "fuente": "", "confidence": 0.0}
 Reglas:
 - category: una de limpiador, desmaquillante, tonico, serum, tratamiento, retinoide, exfoliante, crema, protector, contorno, aparato, espiculas u otro. "serum" es un sérum hidratante; "tratamiento", un sérum o crema con activos como niacinamida, vitamina C o ácido azelaico; "exfoliante", lo que lleva ácidos AHA o BHA para exfoliar; "retinoide", si lleva retinol o retinal.
 - actives: solo claves de esta lista, y solo si el producto las lleva: ${ACT.join(', ')}.
@@ -23,6 +26,7 @@ Reglas:
 - strength: 1 suave, 2 media, 3 fuerte (por ejemplo, retinal al 0,1 % o ácidos por encima del 10 %).
 - spf: el número de protección solar, o 0.
 - que_es y para_que: una frase corta cada uno, en español de España, cercana y sin tecnicismos. bueno y malo: hasta 3 frases cortas cada uno.
+- fuente: si has sacado los ingredientes de internet, el dominio de esa web (por ejemplo, "incidecoder.com"); si no, vacío.
 - confidence: de 0 a 1, cuánto te fías de haber identificado bien el producto.
 - No inventes. Si dudas de los ingredientes, baja confidence.`;
 const PROMPT_FOTO = n => `Eres el analizador de productos de Rutinista, una app española de cuidado de la piel. Te paso ${n > 1 ? 'dos fotos de un producto cosmético facial: la primera, el producto; la segunda, su lista de ingredientes' : 'una foto de un producto cosmético facial'}.
@@ -30,8 +34,20 @@ Identifica el producto (marca y nombre) y lo que lleva.
 - Si la foto no es de un producto de cuidado de la piel, pon "found": false.
 - Si no ves la lista de ingredientes y no conoces el producto con seguridad, pon "needsIngredients": true y rellena lo que sepas.
 ${FORMATO}`;
+const WEBS = 'la web oficial de la marca, INCIDecoder, Skinsort, INCI Beauty o tiendas como Notino, Douglas, Primor, Sephora y farmacias online';
 const PROMPT_TEXTO = q => `Eres el buscador de productos de Rutinista, una app española de cuidado de la piel. Alguien busca este producto facial: «${q}».
-Si sabes qué producto es, identifícalo (marca y nombre exactos) y di lo que lleva. Si no sabes cuál es o no es un producto de cuidado de la piel, pon "found": false. Pon siempre "needsIngredients": false.
+Averigua qué producto es (marca y nombre exactos) y qué lleva. Si no lo conoces con seguridad o no sabes su lista de ingredientes, búscalo en internet: sirven ${WEBS}.
+- Si no encuentras cuál es o no es un producto de cuidado de la piel, pon "found": false.
+- Pon siempre "needsIngredients": false.
+- Cuando termines, escribe solo el JSON, sin nada más.
+${FORMATO}`;
+const PROMPT_INCI = (marca, nombre) => `Eres el buscador de ingredientes de Rutinista, una app española de cuidado de la piel. Necesito la lista completa de ingredientes (INCI) de este producto facial: «${[marca, nombre].filter(Boolean).join(' ')}».
+Búscala en internet: sirven ${WEBS}.
+- Usa solo la lista de este producto exacto (mismo nombre y misma versión). Si solo encuentras la de otro parecido, no la uses.
+- Si la encuentras, analízala, pon "needsIngredients": false y en "fuente" el dominio de la web de donde la sacas.
+- Si no la encuentras o no estás seguro de que sea la buena, pon "needsIngredients": true y deja "fuente" vacío.
+- Pon "found": true si el producto existe y es de cuidado de la piel.
+- Cuando termines de buscar, escribe solo el JSON, sin nada más.
 ${FORMATO}`;
 
 export default {
@@ -42,7 +58,7 @@ export default {
     const json = (obj, status = 200) => new Response(JSON.stringify(obj), { status, headers: { ...cors, 'Content-Type': 'application/json; charset=utf-8' } });
     if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: cors });
     const url = new URL(req.url);
-    if (url.pathname === '/') return json({ ok: true, app: 'rutinista', clave: !!env.ANTHROPIC_API_KEY, kv: !!env.KV });
+    if (url.pathname === '/') return json({ ok: true, app: 'rutinista', version: VERSION, clave: !!env.ANTHROPIC_API_KEY, kv: !!env.KV });
     if (!allowed.includes(origin)) return json({ error: 'origen' }, 403);
     try {
       if (url.pathname === '/analizar' && req.method === 'POST') return await analizar(req, env, json);
@@ -58,7 +74,8 @@ export default {
 async function analizar(req, env, json) {
   if (!env.ANTHROPIC_API_KEY) return json({ error: 'sin_clave' }, 503);
   const body = await req.json().catch(() => null);
-  if (!body || (body.modo !== 'foto' && body.modo !== 'texto')) return json({ error: 'peticion' }, 400);
+  if (!body || !['foto', 'texto', 'inci'].includes(body.modo)) return json({ error: 'peticion' }, 400);
+  const limpio = (v, n) => String(v || '').replace(/[\u0000-\u001f«»]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, n);
   const content = [];
   if (body.modo === 'foto') {
     const imgs = Array.isArray(body.imagenes) ? body.imagenes.slice(0, 2) : [];
@@ -70,29 +87,55 @@ async function analizar(req, env, json) {
       content.push({ type: 'image', source: { type: 'base64', media_type: type, data } });
     }
     content.push({ type: 'text', text: PROMPT_FOTO(imgs.length) });
-  } else {
-    const q = String(body.q || '').replace(/[\u0000-\u001f]/g, ' ').trim().slice(0, 120);
+  } else if (body.modo === 'texto') {
+    const q = limpio(body.q, 120);
     if (!q) return json({ error: 'peticion' }, 400);
     content.push({ type: 'text', text: PROMPT_TEXTO(q) });
+  } else {
+    const marca = limpio(body.marca, 60), nombre = limpio(body.nombre, 120);
+    if (!nombre) return json({ error: 'peticion' }, 400);
+    content.push({ type: 'text', text: PROMPT_INCI(marca, nombre) });
   }
   const ip = req.headers.get('CF-Connecting-IP') || 'desconocida';
-  const tope = await contar(env, [['ip:' + ip, Number(env.LIMITE_DIA) || 20, 'limite'], ['total', Number(env.LIMITE_TOTAL) || 150, 'limite_total']]);
+  const porPersona = body.modo === 'inci' ? ['busca:' + ip, Number(env.LIMITE_BUSQUEDAS) || 15, 'limite'] : ['ip:' + ip, Number(env.LIMITE_DIA) || 20, 'limite'];
+  const tope = await contar(env, [porPersona, ['total', Number(env.LIMITE_TOTAL) || 150, 'limite_total']]);
   if (tope) return json({ error: tope }, 429);
-  const headers = { 'content-type': 'application/json', 'anthropic-version': '2026-10-21', 'authorization': 'Bearer ' + env.ANTHROPIC_API_KEY };
-  if (env.WORKSPACE_ID) headers['anthropic-workspace-id'] = env.WORKSPACE_ID;
-  const r = await fetch('https://api.anthropic.com/v1/messages', { method: 'POST', headers, body: JSON.stringify({ model: env.MODELO || MODELO, max_tokens: 900, messages: [{ role: 'user', content }] }) });
-  const out = await r.json().catch(() => null);
-  if (!r.ok) {
-    const msg = String((out && out.error && out.error.message) || '');
-    if (/credit balance|billing|saldo/i.test(msg)) return json({ error: 'saldo' }, 402);
-    if (r.status === 429 || r.status === 529 || r.status >= 500) return json({ error: 'ocupado' }, 503);
-    if (r.status === 401 || r.status === 403) return json({ error: 'clave' }, 503);
-    return json({ error: 'claude', estado: r.status }, 502);
-  }
-  const text = ((out && out.content) || []).filter(c => c.type === 'text').map(c => c.text).join('');
-  const resultado = leerJSON(text);
+  const res = await llamarClaude(env, content, body.modo !== 'foto');
+  if (res.error) return json({ error: res.error, estado: res.estado }, res.http);
+  const resultado = leerJSON(res.final) || leerJSON(res.todo);
   if (!resultado) return json({ error: 'formato' }, 502);
   return json({ resultado });
+}
+
+// Llama a Claude. Con «buscar», Claude puede buscar en internet (como mucho 3 búsquedas por análisis).
+// Si la API pausa un turno largo (pause_turn), se le devuelve tal cual para que siga.
+// Si la búsqueda está desactivada en la organización, repite sin ella.
+async function llamarClaude(env, content, buscar) {
+  const headers = { 'content-type': 'application/json', 'anthropic-version': '2026-10-21', 'authorization': 'Bearer ' + env.ANTHROPIC_API_KEY };
+  if (env.WORKSPACE_ID) headers['anthropic-workspace-id'] = env.WORKSPACE_ID;
+  let bloques = [];
+  for (let vuelta = 0; vuelta < 4; vuelta++) {
+    const peticion = { model: env.MODELO || MODELO, max_tokens: buscar ? 1600 : 900, messages: [{ role: 'user', content }] };
+    if (buscar) peticion.tools = [BUSQUEDA];
+    if (bloques.length) peticion.messages.push({ role: 'assistant', content: bloques });
+    const r = await fetch('https://api.anthropic.com/v1/messages', { method: 'POST', headers, body: JSON.stringify(peticion) });
+    const out = await r.json().catch(() => null);
+    if (!r.ok) {
+      const msg = String((out && out.error && out.error.message) || '');
+      if (buscar && r.status === 400 && /web.?search/i.test(msg)) { buscar = false; bloques = []; continue; }
+      if (/credit balance|billing|saldo/i.test(msg)) return { error: 'saldo', http: 402 };
+      if (r.status === 429 || r.status === 529 || r.status >= 500) return { error: 'ocupado', http: 503 };
+      if (r.status === 401 || r.status === 403) return { error: 'clave', http: 503 };
+      return { error: 'claude', estado: r.status, http: 502 };
+    }
+    bloques = bloques.concat((out && out.content) || []);
+    if (!out || out.stop_reason !== 'pause_turn') break;
+  }
+  // El JSON va al final, después de la última búsqueda. Las citas pueden partir el texto en varios bloques.
+  let ultimo = -1;
+  bloques.forEach((b, i) => { if (b && b.type !== 'text') ultimo = i; });
+  const texto = bs => bs.filter(b => b && b.type === 'text').map(b => b.text || '').join('');
+  return { final: texto(bloques.slice(ultimo + 1)), todo: texto(bloques) };
 }
 
 async function anadir(req, env, json) {
